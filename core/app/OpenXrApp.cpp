@@ -762,7 +762,13 @@ void OpenXrApp::RenderFrame()
 
     const bool menuButtonPressed = m_input.IsMenuButtonPressed() || m_gamepadMenuButtonPressed;
     if (menuButtonPressed && !m_lastMenuButtonPressed)
+    {
         m_appMenu.ToggleOpen();
+        // The system can kill the app without warning, so don't leave the
+        // game's own save for a clean shutdown.
+        if (m_appMenu.IsOpen())
+            m_emulator.SaveRam();
+    }
     m_lastMenuButtonPressed = menuButtonPressed;
 
     m_appMenu.Update(m_buttonStates, m_lastButtonStates, deltaSeconds);
@@ -929,6 +935,8 @@ void OpenXrApp::RenderFrame()
 
 void OpenXrApp::Shutdown()
 {
+    m_emulator.Shutdown(); // flushes the game's SRAM
+
     // Swapchains own Vulkan images backed by our VkDevice, so they (and the
     // session) must be torn down before the renderer destroys that device -
     // otherwise xrDestroySwapchain's driver-side vkDestroyImage call

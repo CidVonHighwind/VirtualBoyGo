@@ -165,6 +165,11 @@ public:
     // on every ROM switch).
     void Shutdown();
 
+    // Cart battery-save, matches FrontendGo's <romDir>/<stem>.srm. No-op if
+    // no ROM is loaded. Must run before retro_unload_game() - the SRAM
+    // pointer isn't valid after.
+    void SaveRam();
+
 private:
     // <m_romBaseName>.<ext><suffix>; suffix empty for uiSlot==0, else uiSlot.
     // Passed to Platform::WriteRomsFile/ReadRomsFile/RomsFileExists.
@@ -172,10 +177,7 @@ private:
 
     void CaptureScreenshotGrayscale(std::vector<uint8_t> &outGray) const;
 
-    // Cart battery-save, matches FrontendGo's <romDir>/<stem>.srm. Must run
-    // before retro_unload_game() - the SRAM pointer isn't valid after.
-    void SaveRam();
-    void LoadRam();
+    void LoadRam(); // counterpart to SaveRam
 
     UiRenderer *m_ui = nullptr;
     Platform *m_platform = nullptr;
