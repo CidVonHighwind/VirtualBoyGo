@@ -30,10 +30,11 @@ namespace
     constexpr float kReferenceScreenDistanceMeters = 2.2f;
     // Keep the menu slightly closer than the emulator screen for depth.
     constexpr float kMenuForwardOffsetMeters = 0.05f;
-    // The menu's own distance is fixed, deliberately not tied to
+    // The menu's own distance, deliberately not tied to
     // AppSettings::screenDistance - that setting only moves the emulator
     // screen now (see RenderMenuLayer/UpdateMenuRenderScale). A fresh
-    // install looks identical to before this split.
+    // install looks identical to before this split. RenderMenuLayer moves the
+    // menu closer only when the screen would otherwise cover it.
     constexpr float kMenuDistanceMeters = kReferenceScreenDistanceMeters - kMenuForwardOffsetMeters;
     // FollowHeadMode::Smooth's chase rate - ported from FrontendGo's
     // FOLLOW_SPEED (LayerBuilder.h), which drove the same
@@ -711,6 +712,23 @@ bool OpenXrApp::RenderMenuLayer(XrCompositionLayerQuad &quadLayer)
     const XrQuaternionf orientation = ComputeScreenOrientation(m_settings, followHeadActive, followOrientation);
     const XrVector3f forward = QuatRotateVector(orientation, XrVector3f{0.0f, 0.0f, -1.0f});
 
+    // SteamVR on Steam Frame shows whichever layer is closer in front, not the
+    // one submitted last, so keep the menu closer than the screen. A curved
+    // screen's sides wrap toward the viewer, so there the menu's left and right
+    // edges are what has to fit inside the curve. The menu shrinks as it moves
+    // closer, to keep its apparent size.
+    const float menuWidthMeters = kMenuWidth * kMenuScale * metersPerPixel;
+    float maxMenuDistance = m_settings.screenDistance - kMenuForwardOffsetMeters;
+    if (m_settings.curvedScreen && m_cylinderExtAvailable)
+    {
+        // The IPD offset shifts each eye's curve sideways.
+        maxMenuDistance -= std::fabs(m_settings.ipdOffset) * 0.5f;
+        const float edgeSlope = menuWidthMeters * 0.5f / kMenuDistanceMeters;
+        maxMenuDistance /= std::sqrt(1.0f + edgeSlope * edgeSlope);
+    }
+    const float menuDistance = std::min(kMenuDistanceMeters, maxMenuDistance);
+    const float menuSizeScale = menuDistance / kMenuDistanceMeters;
+
     quadLayer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT | XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT;
     quadLayer.space = m_appSpace;
     quadLayer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
@@ -720,13 +738,12 @@ bool OpenXrApp::RenderMenuLayer(XrCompositionLayerQuad &quadLayer)
     quadLayer.subImage.imageArrayIndex = 0;
     quadLayer.pose.orientation = orientation;
     // Same direction as the screen layer (both centered on the view axis)
-    // but at its own fixed distance - see kMenuDistanceMeters.
-    quadLayer.pose.position = {forward.x * kMenuDistanceMeters, forward.y * kMenuDistanceMeters,
-                               forward.z * kMenuDistanceMeters};
+    // but at its own distance - see kMenuDistanceMeters.
+    quadLayer.pose.position = {forward.x * menuDistance, forward.y * menuDistance, forward.z * menuDistance};
     // Resolution is PPD-driven, but physical size deliberately remains the
     // original scale-2 size. Otherwise selecting a sharper tier would also
     // make the panel larger in the headset.
-    quadLayer.size = {kMenuWidth * kMenuScale * metersPerPixel, kMenuHeight * kMenuScale * metersPerPixel};
+    quadLayer.size = {menuWidthMeters * menuSizeScale, kMenuHeight * kMenuScale * metersPerPixel * menuSizeScale};
     return true;
 }
 
