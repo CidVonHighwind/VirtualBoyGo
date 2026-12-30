@@ -193,7 +193,7 @@ void OpenXrApp::Initialize(const InitInfo &info)
     ApplyDefaultGameplayBindings(m_settings);
     m_appMenu.Initialize(m_uiRenderer, static_cast<VkFormat>(m_colorFormat), m_emulator, m_settings, *m_platform);
 
-    m_input.Initialize(m_instance, m_session);
+    m_input.Initialize(m_instance, m_session, m_frameControllerExtAvailable);
 }
 
 void OpenXrApp::CreateInstance(const InitInfo &info)
@@ -209,7 +209,8 @@ void OpenXrApp::CreateInstance(const InitInfo &info)
     // Optional extensions, enabled only if the runtime actually offers them:
     // XR_FB_display_refresh_rate (Quest; see RequestMaxDisplayRefreshRate)
     // and XR_KHR_composition_layer_cylinder (curved screen; see
-    // RenderScreenLayer). SteamVR doesn't offer either as of writing.
+    // RenderScreenLayer), which not every SteamVR version offers, and Steam
+    // Frame's controller profile (see XrInput).
     uint32_t availableCount = 0;
     CheckXr(xrEnumerateInstanceExtensionProperties(nullptr, 0, &availableCount, nullptr),
             "xrEnumerateInstanceExtensionProperties (count)");
@@ -227,6 +228,11 @@ void OpenXrApp::CreateInstance(const InitInfo &info)
         {
             extensions.push_back(XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
             m_cylinderExtAvailable = true;
+        }
+        else if (std::strcmp(ext.extensionName, kFrameControllerExtensionName) == 0)
+        {
+            extensions.push_back(kFrameControllerExtensionName);
+            m_frameControllerExtAvailable = true;
         }
     }
 
@@ -510,6 +516,8 @@ void OpenXrApp::HandleSessionStateChanged(const XrEventDataSessionStateChanged &
     case XR_SESSION_STATE_STOPPING:
         m_sessionRunning = false;
         xrEndSession(m_session);
+        if (m_exitRequested)
+            exitRenderLoop = true; // no need to wait for EXITING
         break;
     case XR_SESSION_STATE_EXITING:
         exitRenderLoop = true;
@@ -526,7 +534,7 @@ void OpenXrApp::HandleSessionStateChanged(const XrEventDataSessionStateChanged &
 
 void OpenXrApp::PollEvents(bool &exitRenderLoop, bool &requestRestart)
 {
-    exitRenderLoop = false;
+    exitRenderLoop = m_exitNow;
     requestRestart = false;
 
     XrEventDataBuffer event{XR_TYPE_EVENT_DATA_BUFFER};
@@ -789,6 +797,12 @@ void OpenXrApp::RenderFrame()
     m_lastMenuButtonPressed = menuButtonPressed;
 
     m_appMenu.Update(m_buttonStates, m_lastButtonStates, deltaSeconds);
+    if (m_appMenu.IsExitRequested() && !m_exitRequested)
+    {
+        // Ends the session through the usual STOPPING event.
+        m_exitRequested = true;
+        m_exitNow = XR_FAILED(xrRequestExitSession(m_session));
+    }
     UpdateBatteryPercent(deltaSeconds);
 
     // Mapping capture receives only real, hand-specific controller inputs.

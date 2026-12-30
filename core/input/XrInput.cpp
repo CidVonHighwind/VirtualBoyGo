@@ -2,6 +2,7 @@
 
 #include "input/ButtonMapping.h"
 
+#include <cstdio>
 #include <cstring>
 #include <iterator>
 #include <stdexcept>
@@ -20,9 +21,30 @@ namespace
 
     constexpr float kThumbstickDeadzone = 0.5f;
 
+    // The Frame's d-pad doubles as the left stick: the generic bit navigates
+    // menus, the stick bit is what gameplay bindings use (see Sync()).
+    struct DpadDirection
+    {
+        const char *actionName;
+        const char *localizedName;
+        const char *path;
+        uint32_t menuButton;
+        uint32_t stickButton;
+    };
+    constexpr DpadDirection kDpadDirections[] = {
+        {"dpad_up", "D-Pad Up", "/user/hand/left/input/dpad_up/click", ButtonMapper::EmuButton_Up,
+         ButtonMapper::EmuButton_LeftStickUp},
+        {"dpad_down", "D-Pad Down", "/user/hand/left/input/dpad_down/click", ButtonMapper::EmuButton_Down,
+         ButtonMapper::EmuButton_LeftStickDown},
+        {"dpad_left", "D-Pad Left", "/user/hand/left/input/dpad_left/click", ButtonMapper::EmuButton_Left,
+         ButtonMapper::EmuButton_LeftStickLeft},
+        {"dpad_right", "D-Pad Right", "/user/hand/left/input/dpad_right/click", ButtonMapper::EmuButton_Right,
+         ButtonMapper::EmuButton_LeftStickRight},
+    };
+
 } // namespace
 
-void XrInput::Initialize(XrInstance instance, XrSession session)
+void XrInput::Initialize(XrInstance instance, XrSession session, bool frameControllerExtEnabled)
 {
     m_instance = instance;
 
@@ -59,6 +81,13 @@ void XrInput::Initialize(XrInstance instance, XrSession session)
     m_triggerAction = createAction("trigger", "Trigger", XR_ACTION_TYPE_FLOAT_INPUT, true);
     m_menuClickAction = createAction("menu_click", "Menu Button", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
     m_thumbstickClickAction = createAction("thumbstick_click", "Left Stick Click", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
+    if (frameControllerExtEnabled)
+    {
+        for (size_t i = 0; i < std::size(kDpadDirections); ++i)
+            m_dpadActions[i] = createAction(kDpadDirections[i].actionName, kDpadDirections[i].localizedName,
+                                            XR_ACTION_TYPE_BOOLEAN_INPUT, false);
+        m_bumperAction = createAction("bumper", "Bumper", XR_ACTION_TYPE_BOOLEAN_INPUT, true);
+    }
 
     auto path = [&](const char *p)
     {
@@ -97,6 +126,39 @@ void XrInput::Initialize(XrInstance instance, XrSession session)
     suggestedBindings.suggestedBindings = bindings;
     suggestedBindings.countSuggestedBindings = static_cast<uint32_t>(std::size(bindings));
     CheckXr(xrSuggestInteractionProfileBindings(instance, &suggestedBindings), "xrSuggestInteractionProfileBindings");
+
+    if (frameControllerExtEnabled)
+    {
+        // A/B/X/Y all sit on the Frame's right controller, with a d-pad on
+        // the left. Same actions as Touch, so default and saved button
+        // mappings work unchanged.
+        const XrActionSuggestedBinding frameBindings[] = {
+            {m_thumbstickAction, path("/user/hand/left/input/thumbstick")},
+            {m_thumbstickAction, path("/user/hand/right/input/thumbstick")},
+            {m_aClickAction, path("/user/hand/right/input/a/click")},
+            {m_bClickAction, path("/user/hand/right/input/b/click")},
+            {m_xClickAction, path("/user/hand/right/input/x/click")},
+            {m_yClickAction, path("/user/hand/right/input/y/click")},
+            {m_triggerAction, path("/user/hand/left/input/trigger/value")},
+            {m_triggerAction, path("/user/hand/right/input/trigger/value")},
+            {m_bumperAction, path("/user/hand/left/input/bumper/click")},
+            {m_bumperAction, path("/user/hand/right/input/bumper/click")},
+            {m_menuClickAction, path("/user/hand/left/input/view/click")},
+            {m_menuClickAction, path("/user/hand/right/input/menu/click")},
+            {m_thumbstickClickAction, path("/user/hand/left/input/thumbstick/click")},
+            {m_dpadActions[0], path(kDpadDirections[0].path)},
+            {m_dpadActions[1], path(kDpadDirections[1].path)},
+            {m_dpadActions[2], path(kDpadDirections[2].path)},
+            {m_dpadActions[3], path(kDpadDirections[3].path)},
+        };
+        suggestedBindings.interactionProfile = path("/interaction_profiles/valve/frame_controller_valve");
+        suggestedBindings.suggestedBindings = frameBindings;
+        suggestedBindings.countSuggestedBindings = static_cast<uint32_t>(std::size(frameBindings));
+        // Not fatal: SteamVR remaps the Touch bindings above if this fails.
+        const XrResult result = xrSuggestInteractionProfileBindings(instance, &suggestedBindings);
+        if (XR_FAILED(result))
+            std::fprintf(stderr, "[OpenXR] Steam Frame controller bindings rejected (%d)\n", result);
+    }
 
     XrSessionActionSetsAttachInfo attachInfo{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
     attachInfo.countActionSets = 1;
@@ -226,11 +288,11 @@ void XrInput::Sync(XrSession session)
 
     // X/Y have no menu-navigation meaning (unlike A/B), so these don't touch
     // m_buttonStates - just the raw gameplay-mapping state.
-    auto readRawBool = [&](XrAction action)
+    auto readRawBool = [&](XrAction action, XrPath handPath = XR_NULL_PATH)
     {
         XrActionStateGetInfo getInfo{XR_TYPE_ACTION_STATE_GET_INFO};
         getInfo.action = action;
-        getInfo.subactionPath = XR_NULL_PATH;
+        getInfo.subactionPath = handPath;
         XrActionStateBoolean state{XR_TYPE_ACTION_STATE_BOOLEAN};
         return XR_SUCCEEDED(xrGetActionStateBoolean(session, &getInfo, &state)) && state.isActive && state.currentState;
     };
@@ -242,6 +304,22 @@ void XrInput::Sync(XrSession session)
         m_buttonStates[ButtonMapper::DeviceLeftTouch] |= ButtonMapper::ButtonMapping[ButtonMapper::EmuButton_X];
     if (m_yPressed)
         m_buttonStates[ButtonMapper::DeviceLeftTouch] |= ButtonMapper::ButtonMapping[ButtonMapper::EmuButton_Y];
+
+    if (m_bumperAction != XR_NULL_HANDLE)
+    {
+        uint32_t &leftBits = m_buttonStates[ButtonMapper::DeviceLeftTouch];
+        for (size_t i = 0; i < std::size(kDpadDirections); ++i)
+        {
+            if (readRawBool(m_dpadActions[i]))
+                leftBits |= ButtonMapper::ButtonMapping[kDpadDirections[i].menuButton] |
+                            ButtonMapper::ButtonMapping[kDpadDirections[i].stickButton];
+        }
+        // Unbound by default, but available in the button mapping menu.
+        if (readRawBool(m_bumperAction, m_leftHandPath))
+            leftBits |= ButtonMapper::ButtonMapping[ButtonMapper::EmuButton_LShoulder];
+        if (readRawBool(m_bumperAction, m_rightHandPath))
+            m_buttonStates[ButtonMapper::DeviceRightTouch] |= ButtonMapper::ButtonMapping[ButtonMapper::EmuButton_RShoulder];
+    }
 
     // Left stick click is a second, always-available way in - runtimes are
     // free to keep the physical menu button for themselves (SteamVR does),

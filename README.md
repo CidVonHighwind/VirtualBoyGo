@@ -4,9 +4,9 @@ VirtualBoyGo is a Virtual Boy emulator for VR headsets, built on **OpenXR +
 Vulkan** as a single app sharing one Vulkan rendering codebase. This is a
 from-scratch rework of the original VirtualBoyGo.
 
-Currently supported: **Quest** (Android), **Desktop VR** (PC, streamed to a
+Currently supported: **Quest** and **Steam Frame** (Android), **Desktop VR** (PC, streamed to a
 headset via Virtual Desktop/SteamVR/Link), and **Desktop 2D** (PC, no headset
-needed, for fast local iteration). Other Android VR headsets (Frame, etc.)
+needed, for fast local iteration). Other Android VR headsets
 are planned for the future.
 
 |   |   |
@@ -26,6 +26,7 @@ are planned for the future.
 | Device | Button |
 |---|---|
 | VR controllers | **Left stick click**, or the left controller's **Menu** button |
+| Steam Frame controllers | **Left stick click**, **View** (left), or **Menu** (right) |
 | Gamepad (Quest) | **Left stick click**, or the **Xbox/Guide** button |
 | Desktop 2D build | **Tab** |
 
@@ -92,7 +93,7 @@ cmake --build build-pc --config Release
 which produces the clean `v<VBGO_VERSION>` string instead. Bump `VBGO_VERSION`
 in the root `CMakeLists.txt` by hand at each release.
 
-## Building - Android (Quest)
+## Building - Android (Quest, Steam Frame)
 
 Requires Android SDK (compileSdk 34, build-tools 34.0.0) + NDK 23.2.8568313 +
 CMake 3.22.1 (e.g. via `sdkmanager`).
@@ -170,6 +171,38 @@ Each session: `adb connect <headset-ip>:5555`, then use the same
 `adb install`/`adb shell am start` commands above. Reconnect (`adb connect`
 again) if it drops when the headset sleeps; `adb disconnect` to go back to
 USB.
+
+### Steam Frame
+
+The same APK runs on Steam Frame through Lepton, its Android container. No PC
+or adb needed:
+
+1. In Desktop Mode, put the APK in a folder of its own, e.g.
+   `~/Applications/VirtualBoyGo`. Make sure VirtualBoyGo is the only APK in this
+   folder, as Lepton can get confused if there are multiples.
+2. Right-click the APK and choose **Add to Steam**. It appears in the library
+   under Non-Steam.
+3. Put your `.vb` files in `Documents/VirtualBoyGo` (created on first start).
+   Saves and settings are kept there too. Restart the app after adding ROMs.
+
+To update, replace the APK in its folder with the new one, keeping the file name.
+
+The app doesn't use Lepton's folder picker, because the navigation bar covers
+its confirm button. If it can't write to `Documents`, it falls back to its own
+storage, `Android/data/com.nintendont.virtualboygo/files`. An empty ROM list shows
+which folder is in use.
+
+**Exit** in the main menu closes the app.
+
+The d-pad works like the left stick, X is Select and Y is Start. The bumpers
+are free to assign in the button mapping menu.
+
+If the two images are hard to merge into one 3D picture, try these in
+**Settings > Adjust Screen**. They worked well on a Steam Frame, but the right
+IPD offset depends on your eyes:
+
+- **Scale:** 0.60x
+- **IPD offset:** -0.082
 
 If you change a shader (`shaders/*.vert|frag`), rebuild the **PC** target
 first to refresh the committed headers in `core/generated_shaders/`

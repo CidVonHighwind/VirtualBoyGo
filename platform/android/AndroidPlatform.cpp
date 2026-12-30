@@ -14,31 +14,57 @@ AndroidPlatform::AndroidPlatform(JavaVM *vm, jobject activityClazz, AAssetManage
     m_activity = env->NewGlobalRef(activityClazz);
 }
 
-bool AndroidPlatform::HasRomsFolder() const
+bool AndroidPlatform::CallBooleanMethod(const char *name) const
 {
     JNIEnv *env = nullptr;
     m_vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
 
     jclass activityClass = env->GetObjectClass(m_activity);
-    jmethodID getUri = env->GetMethodID(activityClass, "getRomsTreeUriString", "()Ljava/lang/String;");
-    auto uri = static_cast<jstring>(env->CallObjectMethod(m_activity, getUri));
-    const bool has = uri != nullptr;
+    jmethodID method = env->GetMethodID(activityClass, name, "()Z");
+    const bool result = env->CallBooleanMethod(m_activity, method);
     env->DeleteLocalRef(activityClass);
-    if (uri)
-        env->DeleteLocalRef(uri);
-    return has;
+    return result;
 }
 
-void AndroidPlatform::RequestChangeRomsFolder()
+void AndroidPlatform::CallVoidMethod(const char *name) const
 {
     JNIEnv *env = nullptr;
     m_vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
 
     jclass activityClass = env->GetObjectClass(m_activity);
-    jmethodID request = env->GetMethodID(activityClass, "requestChangeRomsFolder", "()V");
-    env->CallVoidMethod(m_activity, request);
+    jmethodID method = env->GetMethodID(activityClass, name, "()V");
+    env->CallVoidMethod(m_activity, method);
     env->DeleteLocalRef(activityClass);
 }
+
+bool AndroidPlatform::HasRomsFolder() const { return CallBooleanMethod("hasRomsFolder"); }
+
+bool AndroidPlatform::SupportsChangeRomsFolder() const { return CallBooleanMethod("canPickRomsFolder"); }
+
+void AndroidPlatform::RequestChangeRomsFolder() { CallVoidMethod("requestChangeRomsFolder"); }
+
+std::string AndroidPlatform::GetRomsFolderHint() const
+{
+    JNIEnv *env = nullptr;
+    m_vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
+
+    jclass activityClass = env->GetObjectClass(m_activity);
+    jmethodID method = env->GetMethodID(activityClass, "getRomsFolderHint", "()Ljava/lang/String;");
+    auto hintJString = static_cast<jstring>(env->CallObjectMethod(m_activity, method));
+    env->DeleteLocalRef(activityClass);
+    if (!hintJString)
+        return {};
+
+    const char *chars = env->GetStringUTFChars(hintJString, nullptr);
+    std::string hint = chars;
+    env->ReleaseStringUTFChars(hintJString, chars);
+    env->DeleteLocalRef(hintJString);
+    return hint;
+}
+
+bool AndroidPlatform::SupportsExit() const { return CallBooleanMethod("isSteamFrame"); }
+
+void AndroidPlatform::ExitApp() { CallVoidMethod("exitApp"); }
 
 std::vector<RomEntry> AndroidPlatform::ScanRoms()
 {

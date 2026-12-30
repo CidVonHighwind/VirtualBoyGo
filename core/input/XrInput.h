@@ -4,6 +4,10 @@
 
 #include <cstdint>
 
+// Steam Frame controllers. Not in the Khronos headers yet, so declared here:
+// https://partner.steamgames.com/doc/steamhardware/steamframe/input
+constexpr const char *kFrameControllerExtensionName = "XR_VALVE_frame_controller_interaction";
+
 // Polls OpenXR controller input two ways: into a ButtonMapping-compatible
 // uint[3] bitmask (see core/ui/ButtonMapping.h) for menu navigation (ported
 // from FrontendGo's ~230-line VrApi controller-enumeration subsystem in the
@@ -15,7 +19,9 @@
 class XrInput
 {
 public:
-    void Initialize(XrInstance instance, XrSession session);
+    // frameControllerExtEnabled: kFrameControllerExtensionName was enabled on
+    // the instance, so Steam Frame bindings can be suggested too.
+    void Initialize(XrInstance instance, XrSession session, bool frameControllerExtEnabled);
     void Shutdown();
 
     // Must be called once per frame (after xrWaitFrame) before reading state.
@@ -62,6 +68,10 @@ private:
     XrAction m_triggerAction{XR_NULL_HANDLE};
     XrAction m_menuClickAction{XR_NULL_HANDLE};
     XrAction m_thumbstickClickAction{XR_NULL_HANDLE};
+    // Steam Frame only: the left controller's d-pad (up/down/left/right, in
+    // kDpadDirections order) and both bumpers. Never active elsewhere.
+    XrAction m_dpadActions[4]{};
+    XrAction m_bumperAction{XR_NULL_HANDLE};
     XrPath m_leftHandPath{XR_NULL_PATH};
     XrPath m_rightHandPath{XR_NULL_PATH};
 

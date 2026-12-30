@@ -121,9 +121,13 @@ private:
     XrSpace m_appSpace{XR_NULL_HANDLE};
     XrSessionState m_sessionState{XR_SESSION_STATE_UNKNOWN};
     bool m_sessionRunning{false};
+    bool m_exitRequested{false}; // see AppMenu::IsExitRequested
+    bool m_exitNow{false};       // leave the render loop on the next PollEvents
     std::string m_runtimeName;
     // XR_FB_display_refresh_rate was found and enabled at instance creation.
     bool m_refreshRateExtAvailable{false};
+    // Steam Frame controller bindings - see XrInput::Initialize.
+    bool m_frameControllerExtAvailable{false};
     // XR_KHR_composition_layer_cylinder was found and enabled at instance
     // creation - see RenderScreenLayer.
     bool m_cylinderExtAvailable{false};

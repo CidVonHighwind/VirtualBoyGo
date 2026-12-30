@@ -282,5 +282,9 @@ void android_main(struct android_app *app)
 
     if (initialized)
         xrApp.Shutdown();
+    // Returning from here doesn't close the activity, which would leave a
+    // black window behind.
+    if (!destroyRequested && platform.SupportsExit())
+        platform.ExitApp();
     app->activity->vm->DetachCurrentThread();
 }
