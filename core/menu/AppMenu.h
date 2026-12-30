@@ -84,6 +84,11 @@ public:
     void Hide() { m_open = false; }
     void ToggleOpen() { m_open = !m_open; }
 
+    // Set by MainPage's Exit entry (see Platform::SupportsExit); the app's
+    // main loop polls it and does the actual exiting.
+    void RequestExit() { m_exitRequested = true; }
+    bool IsExitRequested() const { return m_exitRequested; }
+
     // 0 (fully closed) .. 1 (fully open) - drives the panel's fade/scale.
     // Composite callers multiply this into the panel's draw alpha.
     float GetVisibility() const { return m_visibility; }
@@ -115,6 +120,7 @@ private:
 
     int m_batteryPercent = -1;
     bool m_open = true;
+    bool m_exitRequested = false;
     uint32_t m_suppressedMenuButtons[3]{};
     float m_visibility = 1.0f; // see IsVisible/GetVisibility - starts matching m_open, no animation at boot
 };

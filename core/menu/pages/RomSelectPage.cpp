@@ -29,6 +29,9 @@ void RomSelectPage::Init(UiRenderer &ui, const UiMenuResources &resources)
         if (roms.empty())
         {
             list->AddEntry("(No ROMs found)");
+            const std::string hint = platform->GetRomsFolderHint();
+            if (!hint.empty())
+                list->AddEntry(hint);
         }
         else
         {

@@ -1,5 +1,6 @@
 #include "menu/pages/MainPage.h"
 #include "emu/Emulator.h"
+#include "io/Platform.h"
 #include "io/Settings.h"
 #include "menu/AppMenu.h"
 #include "menu/MenuPage.h"
@@ -65,6 +66,13 @@ void MainPage::Init(UiRenderer &ui, const UiMenuResources &resources)
 
     list->AddEntry("Settings", [this](MenuItem *)
                    { if (settingsPage)  Navigate(settingsPage,  1); }, nullptr, nullptr, UiIconId::Settings);
+
+    if (resources.platform->SupportsExit())
+    {
+        list->AddSpacer(kMenuSpacerSize);
+        list->AddEntry("Exit", [appMenu](MenuItem *)
+                       { if (appMenu) appMenu->RequestExit(); }, nullptr, nullptr, UiIconId::Exit);
+    }
 
     m_menu.MenuItems.push_back(list);
 

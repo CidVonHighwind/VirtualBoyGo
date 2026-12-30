@@ -30,10 +30,11 @@ namespace
     constexpr float kReferenceScreenDistanceMeters = 2.2f;
     // Keep the menu slightly closer than the emulator screen for depth.
     constexpr float kMenuForwardOffsetMeters = 0.05f;
-    // The menu's own distance is fixed, deliberately not tied to
+    // The menu's own distance, deliberately not tied to
     // AppSettings::screenDistance - that setting only moves the emulator
     // screen now (see RenderMenuLayer/UpdateMenuRenderScale). A fresh
-    // install looks identical to before this split.
+    // install looks identical to before this split. RenderMenuLayer moves the
+    // menu closer only when the screen would otherwise cover it.
     constexpr float kMenuDistanceMeters = kReferenceScreenDistanceMeters - kMenuForwardOffsetMeters;
     // FollowHeadMode::Smooth's chase rate - ported from FrontendGo's
     // FOLLOW_SPEED (LayerBuilder.h), which drove the same
@@ -192,7 +193,7 @@ void OpenXrApp::Initialize(const InitInfo &info)
     ApplyDefaultGameplayBindings(m_settings);
     m_appMenu.Initialize(m_uiRenderer, static_cast<VkFormat>(m_colorFormat), m_emulator, m_settings, *m_platform);
 
-    m_input.Initialize(m_instance, m_session);
+    m_input.Initialize(m_instance, m_session, m_frameControllerExtAvailable);
 }
 
 void OpenXrApp::CreateInstance(const InitInfo &info)
@@ -208,7 +209,8 @@ void OpenXrApp::CreateInstance(const InitInfo &info)
     // Optional extensions, enabled only if the runtime actually offers them:
     // XR_FB_display_refresh_rate (Quest; see RequestMaxDisplayRefreshRate)
     // and XR_KHR_composition_layer_cylinder (curved screen; see
-    // RenderScreenLayer). SteamVR doesn't offer either as of writing.
+    // RenderScreenLayer), which not every SteamVR version offers, and Steam
+    // Frame's controller profile (see XrInput).
     uint32_t availableCount = 0;
     CheckXr(xrEnumerateInstanceExtensionProperties(nullptr, 0, &availableCount, nullptr),
             "xrEnumerateInstanceExtensionProperties (count)");
@@ -226,6 +228,11 @@ void OpenXrApp::CreateInstance(const InitInfo &info)
         {
             extensions.push_back(XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
             m_cylinderExtAvailable = true;
+        }
+        else if (std::strcmp(ext.extensionName, kFrameControllerExtensionName) == 0)
+        {
+            extensions.push_back(kFrameControllerExtensionName);
+            m_frameControllerExtAvailable = true;
         }
     }
 
@@ -509,6 +516,8 @@ void OpenXrApp::HandleSessionStateChanged(const XrEventDataSessionStateChanged &
     case XR_SESSION_STATE_STOPPING:
         m_sessionRunning = false;
         xrEndSession(m_session);
+        if (m_exitRequested)
+            exitRenderLoop = true; // no need to wait for EXITING
         break;
     case XR_SESSION_STATE_EXITING:
         exitRenderLoop = true;
@@ -525,7 +534,7 @@ void OpenXrApp::HandleSessionStateChanged(const XrEventDataSessionStateChanged &
 
 void OpenXrApp::PollEvents(bool &exitRenderLoop, bool &requestRestart)
 {
-    exitRenderLoop = false;
+    exitRenderLoop = m_exitNow;
     requestRestart = false;
 
     XrEventDataBuffer event{XR_TYPE_EVENT_DATA_BUFFER};
@@ -711,6 +720,23 @@ bool OpenXrApp::RenderMenuLayer(XrCompositionLayerQuad &quadLayer)
     const XrQuaternionf orientation = ComputeScreenOrientation(m_settings, followHeadActive, followOrientation);
     const XrVector3f forward = QuatRotateVector(orientation, XrVector3f{0.0f, 0.0f, -1.0f});
 
+    // SteamVR on Steam Frame shows whichever layer is closer in front, not the
+    // one submitted last, so keep the menu closer than the screen. A curved
+    // screen's sides wrap toward the viewer, so there the menu's left and right
+    // edges are what has to fit inside the curve. The menu shrinks as it moves
+    // closer, to keep its apparent size.
+    const float menuWidthMeters = kMenuWidth * kMenuScale * metersPerPixel;
+    float maxMenuDistance = m_settings.screenDistance - kMenuForwardOffsetMeters;
+    if (m_settings.curvedScreen && m_cylinderExtAvailable)
+    {
+        // The IPD offset shifts each eye's curve sideways.
+        maxMenuDistance -= std::fabs(m_settings.ipdOffset) * 0.5f;
+        const float edgeSlope = menuWidthMeters * 0.5f / kMenuDistanceMeters;
+        maxMenuDistance /= std::sqrt(1.0f + edgeSlope * edgeSlope);
+    }
+    const float menuDistance = std::min(kMenuDistanceMeters, maxMenuDistance);
+    const float menuSizeScale = menuDistance / kMenuDistanceMeters;
+
     quadLayer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT | XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT;
     quadLayer.space = m_appSpace;
     quadLayer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
@@ -720,13 +746,12 @@ bool OpenXrApp::RenderMenuLayer(XrCompositionLayerQuad &quadLayer)
     quadLayer.subImage.imageArrayIndex = 0;
     quadLayer.pose.orientation = orientation;
     // Same direction as the screen layer (both centered on the view axis)
-    // but at its own fixed distance - see kMenuDistanceMeters.
-    quadLayer.pose.position = {forward.x * kMenuDistanceMeters, forward.y * kMenuDistanceMeters,
-                               forward.z * kMenuDistanceMeters};
+    // but at its own distance - see kMenuDistanceMeters.
+    quadLayer.pose.position = {forward.x * menuDistance, forward.y * menuDistance, forward.z * menuDistance};
     // Resolution is PPD-driven, but physical size deliberately remains the
     // original scale-2 size. Otherwise selecting a sharper tier would also
     // make the panel larger in the headset.
-    quadLayer.size = {kMenuWidth * kMenuScale * metersPerPixel, kMenuHeight * kMenuScale * metersPerPixel};
+    quadLayer.size = {menuWidthMeters * menuSizeScale, kMenuHeight * kMenuScale * metersPerPixel * menuSizeScale};
     return true;
 }
 
@@ -762,10 +787,22 @@ void OpenXrApp::RenderFrame()
 
     const bool menuButtonPressed = m_input.IsMenuButtonPressed() || m_gamepadMenuButtonPressed;
     if (menuButtonPressed && !m_lastMenuButtonPressed)
+    {
         m_appMenu.ToggleOpen();
+        // The system can kill the app without warning, so don't leave the
+        // game's own save for a clean shutdown.
+        if (m_appMenu.IsOpen())
+            m_emulator.SaveRam();
+    }
     m_lastMenuButtonPressed = menuButtonPressed;
 
     m_appMenu.Update(m_buttonStates, m_lastButtonStates, deltaSeconds);
+    if (m_appMenu.IsExitRequested() && !m_exitRequested)
+    {
+        // Ends the session through the usual STOPPING event.
+        m_exitRequested = true;
+        m_exitNow = XR_FAILED(xrRequestExitSession(m_session));
+    }
     UpdateBatteryPercent(deltaSeconds);
 
     // Mapping capture receives only real, hand-specific controller inputs.
@@ -929,6 +966,8 @@ void OpenXrApp::RenderFrame()
 
 void OpenXrApp::Shutdown()
 {
+    m_emulator.Shutdown(); // flushes the game's SRAM
+
     // Swapchains own Vulkan images backed by our VkDevice, so they (and the
     // session) must be torn down before the renderer destroys that device -
     // otherwise xrDestroySwapchain's driver-side vkDestroyImage call

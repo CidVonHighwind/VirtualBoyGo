@@ -1,6 +1,7 @@
 package com.nintendont.virtualboygo;
 
 import android.app.NativeActivity;
+import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -9,11 +10,17 @@ import android.content.UriPermission;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.BatteryManager;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.ParcelFileDescriptor;
+import android.os.Process;
 import android.provider.DocumentsContract;
 import android.util.Log;
 
+import java.io.File;
+import java.io.FileNotFoundException;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -28,6 +35,13 @@ public class MainActivity extends NativeActivity {
     private static final String PREFS_NAME = "virtualboygo";
     private static final String PREF_ROMS_TREE_URI = "roms_tree_uri";
     private static final int REQUEST_PICK_ROMS_FOLDER = 1001;
+    private static final String DOCUMENTS_SUBFOLDER = "VirtualBoyGo";
+
+    // Set when the SAF folder picker is missing or unusable (see
+    // requestPickRomsFolder). ROMs and saves then live in this plain folder.
+    // Volatile: written on the UI thread, read from the native thread.
+    private volatile File appRomsFolder = null;
+    private volatile String romsFolderHint = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -62,13 +76,102 @@ public class MainActivity extends NativeActivity {
     // session exists: launching it while already immersed makes Horizon OS
     // drop VR focus to the system shell and never hand it back.
     private void requestPickRomsFolder() {
+        if (isSteamFrame()) {
+            useAppRomsFolder();
+            return;
+        }
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-        startActivityForResult(intent, REQUEST_PICK_ROMS_FOLDER);
+        try {
+            startActivityForResult(intent, REQUEST_PICK_ROMS_FOLDER);
+        } catch (ActivityNotFoundException e) {
+            useAppRomsFolder();
+        }
+    }
+
+    // Steam Frame's Android container (Lepton) has a folder picker, but the
+    // system navigation bar covers its "Use this folder" button. Also called
+    // from native code, for the menu's Exit entry.
+    public boolean isSteamFrame() {
+        return "Valve".equalsIgnoreCase(Build.MANUFACTURER) || "Lepton".equalsIgnoreCase(Build.MODEL);
+    }
+
+    // On Steam Frame, /sdcard/Documents is the user's own Documents folder, so
+    // ROMs can be added with the desktop file manager, and saves survive
+    // removing the app from Steam. Otherwise the app's external files folder,
+    // which needs no permission.
+    private void useAppRomsFolder() {
+        File documents = isSteamFrame() ? usableDocumentsFolder() : null;
+        if (documents != null) {
+            romsFolderHint = "Put .vb files in Documents/" + DOCUMENTS_SUBFOLDER + ", then restart";
+            appRomsFolder = documents;
+        } else {
+            File folder = getExternalFilesDir(null); // creates it if missing
+            romsFolderHint = "Put .vb files in Android/data/" + getPackageName() + "/files";
+            appRomsFolder = folder != null ? folder : getFilesDir();
+        }
+        Log.i(TAG, "Not using the folder picker - ROMs folder is " + appRomsFolder);
+    }
+
+    // Documents/VirtualBoyGo, created if missing, or null if it can't be
+    // written to. Lepton doesn't enforce Android's storage permissions here, so
+    // the app declares none. If ROMs or saves in this folder ever stop showing
+    // up, try MANAGE_EXTERNAL_STORAGE in the manifest.
+    private static File usableDocumentsFolder() {
+        File folder = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS),
+                DOCUMENTS_SUBFOLDER);
+        try {
+            folder.mkdirs();
+            File probe = File.createTempFile("write-test", null, folder);
+            if (!probe.delete()) {
+                Log.w(TAG, "Could not delete " + probe);
+            }
+            if (folder.listFiles() != null) {
+                return folder;
+            }
+            Log.w(TAG, "Can't list " + folder);
+        } catch (IOException | SecurityException e) {
+            Log.w(TAG, "Can't use " + folder, e);
+        }
+        return null;
+    }
+
+    // fileName inside the app's own ROMs folder (or its "States" subfolder).
+    private File appRomsFile(String fileName, boolean inStatesDir) {
+        return new File(inStatesDir ? new File(appRomsFolder, "States") : appRomsFolder, fileName);
+    }
+
+    private static int openFileDescriptor(File file, int mode) throws FileNotFoundException {
+        return ParcelFileDescriptor.open(file, mode).detachFd();
     }
 
     // ---- Called from native code (platform/android/AndroidPlatform.h) via JNI ----
+
+    // True if a usable ROMs folder exists, picked or the app's own.
+    public boolean hasRomsFolder() {
+        return appRomsFolder != null || getRomsTreeUriString() != null;
+    }
+
+    // False if there's no usable folder picker to change the folder with.
+    public boolean canPickRomsFolder() {
+        return appRomsFolder == null;
+    }
+
+    // Shown in the menu when there are no ROMs. null when the user picked the
+    // folder, since they know where it is.
+    public String getRomsFolderHint() {
+        return romsFolderHint;
+    }
+
+    // Finishing alone keeps the process alive, and Steam Frame shows the app
+    // as running until it ends.
+    public void exitApp() {
+        runOnUiThread(() -> {
+            finishAndRemoveTask();
+            Process.killProcess(Process.myPid());
+        });
+    }
 
     // 0-100 device battery level, for the in-menu battery indicator.
     public int getBatteryLevel() {
@@ -121,7 +224,22 @@ public class MainActivity extends NativeActivity {
 
     // Flat [name0, uri0, name1, uri1, ...] for every ".vb" file directly in
     // the chosen folder (non-recursive) - flat to keep the JNI side simple.
+    // The URIs are plain paths when using the app's own folder.
     public String[] listRomFiles() {
+        if (appRomsFolder != null) {
+            List<String> results = new ArrayList<>();
+            File[] files = appRomsFolder.listFiles();
+            if (files != null) {
+                for (File file : files) {
+                    String fileName = file.getName();
+                    if (file.isFile() && fileName.toLowerCase().endsWith(".vb")) {
+                        results.add(fileName.substring(0, fileName.length() - 3));
+                        results.add(file.getPath());
+                    }
+                }
+            }
+            return results.toArray(new String[0]);
+        }
         String treeUriString = getRomsTreeUriString();
         if (treeUriString == null) {
             return new String[0];
@@ -159,6 +277,9 @@ public class MainActivity extends NativeActivity {
     // failure.
     public int openRomFileDescriptor(String documentUriString) {
         try {
+            if (appRomsFolder != null) {
+                return openFileDescriptor(new File(documentUriString), ParcelFileDescriptor.MODE_READ_ONLY);
+            }
             Uri uri = Uri.parse(documentUriString);
             ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(uri, "r");
             if (pfd == null) {
@@ -234,6 +355,17 @@ public class MainActivity extends NativeActivity {
     // existing content. Returns a detached raw fd (caller/native owns it
     // and must close() it), or -1 on failure or if no folder is picked.
     public int openRomsFileForWrite(String fileName, boolean inStatesDir) {
+        if (appRomsFolder != null) {
+            try {
+                File file = appRomsFile(fileName, inStatesDir);
+                file.getParentFile().mkdirs();
+                return openFileDescriptor(file, ParcelFileDescriptor.MODE_WRITE_ONLY
+                        | ParcelFileDescriptor.MODE_CREATE | ParcelFileDescriptor.MODE_TRUNCATE);
+            } catch (Exception e) {
+                Log.e(TAG, "openRomsFileForWrite failed: " + fileName, e);
+                return -1;
+            }
+        }
         String treeUriString = getRomsTreeUriString();
         if (treeUriString == null) {
             return -1;
@@ -271,6 +403,18 @@ public class MainActivity extends NativeActivity {
     // Read counterpart to openRomsFileForWrite - -1 if fileName doesn't
     // exist or no folder is picked.
     public int openRomsFileForRead(String fileName, boolean inStatesDir) {
+        if (appRomsFolder != null) {
+            File file = appRomsFile(fileName, inStatesDir);
+            if (!file.exists()) {
+                return -1;
+            }
+            try {
+                return openFileDescriptor(file, ParcelFileDescriptor.MODE_READ_ONLY);
+            } catch (Exception e) {
+                Log.e(TAG, "openRomsFileForRead failed: " + fileName, e);
+                return -1;
+            }
+        }
         String treeUriString = getRomsTreeUriString();
         if (treeUriString == null) {
             return -1;
@@ -300,6 +444,9 @@ public class MainActivity extends NativeActivity {
     // true if fileName exists inside the picked ROMs folder (root or
     // "States" subfolder, per inStatesDir).
     public boolean romsFileExists(String fileName, boolean inStatesDir) {
+        if (appRomsFolder != null) {
+            return appRomsFile(fileName, inStatesDir).exists();
+        }
         String treeUriString = getRomsTreeUriString();
         if (treeUriString == null) {
             return false;

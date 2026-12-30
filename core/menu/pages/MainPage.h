@@ -8,7 +8,7 @@ class MenuImage;
 class Emulator;
 
 // Main in-game menu: Resume, Reset, Save Slot, Save, Load, Load ROM,
-// Settings.
+// Settings, and Exit on platforms where Platform::SupportsExit() is true.
 // Navigation out: Load ROM → RomSelectPage, Settings → SettingsPage.
 class MainPage : public MenuPage
 {

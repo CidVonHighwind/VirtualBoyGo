@@ -26,6 +26,13 @@ public:
     virtual bool SupportsChangeRomsFolder() const = 0;
     // No-op if !SupportsChangeRomsFolder().
     virtual void RequestChangeRomsFolder() = 0;
+    // Where to put ROMs, shown when none are found. Empty if there's nothing
+    // useful to say.
+    virtual std::string GetRomsFolderHint() const { return {}; }
+
+    // Whether the main menu shows an Exit entry - for systems where closing
+    // the app any other way is awkward.
+    virtual bool SupportsExit() const { return false; }
 
     // Scans for .vb ROMs, sorted case-insensitively. Empty if there's
     // nowhere to look or no ROMs found.
